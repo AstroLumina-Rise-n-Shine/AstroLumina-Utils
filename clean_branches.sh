@@ -19,7 +19,7 @@
 # interactive terminal. Run it first to see what a real run would decide,
 # then run without the flag when you are happy with the report.
 #
-# The workspace root is resolved exactly like bringup.sh:
+# The workspace root is resolved exactly like from_zero_to_hero.sh:
 #   1. an exported WORKSPACE_ROOT wins over everything,
 #   2. else the script directory itself when it contains
 #      AstroLumina-Terraform and AstroLumina-Ansible (legacy layout where
@@ -38,7 +38,7 @@ esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Workspace-root detection (same precedence as in bringup.sh).
+# Workspace-root detection (same precedence as in from_zero_to_hero.sh).
 if [ -n "${WORKSPACE_ROOT:-}" ]; then
   # An explicit export wins; normalize a possible trailing slash.
   WORKSPACE_ROOT="${WORKSPACE_ROOT%/}"
