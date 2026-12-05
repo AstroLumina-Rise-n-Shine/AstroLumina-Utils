@@ -4,15 +4,16 @@
 # production). Interactive on purpose: EVERY command is printed first and
 # runs only after you press Enter, so nothing executes without your consent.
 #
-# Usage:   ./bringup.sh [development|staging|production]
-#          (no argument -> it asks; default: development)
+# Usage:   ./from_zero_to_hero.sh [local|remote] [development|staging|production]
+#          (arguments may be omitted; it asks, defaults: local / development)
 #
 # Operator note: one Enter per step — do not hold or paste Enter, buffered
 # keystrokes would silently confirm the following steps.
 #
 # Sequence:
 #   Phase 0. Preflight: repo check + K8S_CP_CONN from Doppler (read-only)
-#   Phase 1. Terraform: build the 3 VMs (tf.sh apply -> terraform apply,
+#   Phase 1. Terraform: build the 3 VMs for the chosen platform
+#            (tf.sh <platform> <env> apply -> terraform apply,
 #            wait for SSH on every node, tailnet DNS sync)
 #   Phase 2. Ansible: provision RKE2 (playbooks/full_rke2_config.yml)
 #   Phase 3. ArgoCD: kubectl bootstrap, namespace + RBAC, Helm chart, admin
@@ -35,8 +36,8 @@
 #
 # Precondition: the four source repos below are on up-to-date `main` (feature
 # PRs merged). Source of truth for every command:
-#   AstroLumina-ArgoCD/ARGOCD.md + AstroLumina-ArgoCD/README.md
-#   AstroLumina-Monitoring/MONITORING.md
+#   AstroLumina-ArgoCD/README.md (Wiki: bootstrap and GitOps operations)
+#   AstroLumina-Monitoring/README.md (Wiki: monitoring runbook)
 #   AstroLumina-Terraform/tf.sh, AstroLumina-Ansible/playbooks/
 #
 # Documented deviations from the raw docs (all intentional, all re-run-safe):
@@ -76,7 +77,32 @@ ARGO_REPO="$ROOT/AstroLumina-ArgoCD"
 MON_REPO="$ROOT/AstroLumina-Monitoring"
 
 # ----------------------------------------------------------------- arguments
+# Optional leading platform argument (local|remote); an environment may follow.
+# `./from_zero_to_hero.sh development` still works (platform is then asked).
+PLATFORM="${1:-}"
+case "$PLATFORM" in
+  local|remote) shift ;;
+  *) PLATFORM="" ;;
+esac
 ENV="${1:-}"
+
+# The whole point of this script is the Enter gate: an interactive terminal
+# is mandatory (same reasoning as clean_branches.sh).
+if [ ! -t 0 ]; then
+  echo "error: from_zero_to_hero.sh needs an interactive terminal (stdin is not a tty)" >&2
+  exit 1
+fi
+
+if [ -z "$PLATFORM" ]; then
+  printf 'Platform — local|remote (default: local): '
+  read -r PLATFORM < /dev/tty || true
+  PLATFORM="${PLATFORM:-local}"
+fi
+case "$PLATFORM" in
+  local|remote) ;;
+  *) echo "error: unknown platform '$PLATFORM' (use local|remote)" >&2; exit 2 ;;
+esac
+
 if [ -z "$ENV" ]; then
   printf 'Environment to bring up — development|staging|production (default: development): '
   read -r ENV < /dev/tty || true
@@ -89,26 +115,22 @@ case "$ENV" in
   *) echo "error: unknown environment '$ENV' (use development|staging|production)" >&2; exit 2 ;;
 esac
 
-# The whole point of this script is the Enter gate: an interactive terminal
-# is mandatory (same reasoning as clean_branches.sh).
-if [ ! -t 0 ]; then
-  echo "error: bringup.sh needs an interactive terminal (stdin is not a tty)" >&2
-  exit 1
-fi
+INVENTORY="$ANSIBLE_REPO/inventory/_${PLATFORM}_${CFG}.yml"
 
 for d in "$TF_REPO" "$ANSIBLE_REPO" "$ARGO_REPO" "$MON_REPO"; do
   [ -d "$d" ] || { echo "error: missing repo directory: $d" >&2; exit 2; }
 done
+[ -f "$INVENTORY" ] || { echo "error: missing inventory file: $INVENTORY" >&2; exit 2; }
 
 # ------------------------------------------------------------------ plumbing
-abort() { printf '\n[bringup] ABORT: %s\n' "$1" >&2; exit 1; }
+abort() { printf '\n[from_zero_to_hero] ABORT: %s\n' "$1" >&2; exit 1; }
 
 # Stop on the first failed command; explain what to do next. Commands that
 # are allowed to fail are explicitly guarded with `|| ...` where used.
 report_failure() {
   local rc=$?
-  printf "\n[bringup] ABORT: a command failed (exit %s)\n[bringup]   STEP: %s\n[bringup]   CMD:  %s\n[bringup] Fix the problem, then re-run: ./bringup.sh %s\n" \
-    "$rc" "$CURRENT" "${LAST_CMD:-?}" "$ENV" >&2
+  printf "\n[from_zero_to_hero] ABORT: a command failed (exit %s)\n[from_zero_to_hero]   STEP: %s\n[from_zero_to_hero]   CMD:  %s\n[from_zero_to_hero] Fix the problem, then re-run: ./from_zero_to_hero.sh %s %s\n" \
+    "$rc" "$CURRENT" "${LAST_CMD:-?}" "$PLATFORM" "$ENV" >&2
   exit "$rc"
 }
 trap report_failure ERR
@@ -136,7 +158,7 @@ step() {
   "$@"
 }
 
-printf '\nAstroLumina bring-up — environment: %s (Doppler config: %s)\n' "$ENV" "$CFG"
+printf '\nAstroLumina bring-up — platform: %s, environment: %s (Doppler config: %s)\n' "$PLATFORM" "$ENV" "$CFG"
 printf 'Every command is printed first; it runs only after you press Enter.\n'
 
 # ============================================================ Phase 0 =======
@@ -162,15 +184,15 @@ printf '  -> target control plane: %s\n' "$K8S_CP_CONN"
 # ============================================================ Phase 1 =======
 printf '\n=== Phase 1/4: VMs (Terraform) ===\n'
 
-step "Build the 3 VMs for '$ENV' (terraform apply + wait for SSH + tailnet DNS sync)" \
-  "$TF_REPO/tf.sh" "$ENV" apply
+step "Build the 3 VMs for '$PLATFORM/$ENV' (terraform apply + wait for SSH + tailnet DNS sync)" \
+  "$TF_REPO/tf.sh" "$PLATFORM" "$ENV" apply
 
 # ============================================================ Phase 2 =======
 printf '\n=== Phase 2/4: Ansible provisioning (RKE2) ===\n'
 
-gate "Provision the cluster with Ansible — playbooks/full_rke2_config.yml (takes a few minutes)" \
-  "cd AstroLumina-Ansible && ansible-playbook playbooks/full_rke2_config.yml -i inventory/inventory.yml"
-( cd "$ANSIBLE_REPO" && ansible-playbook playbooks/full_rke2_config.yml -i inventory/inventory.yml )
+gate "Provision the cluster with Ansible — playbooks/full_rke2_config.yml (inventory: _${PLATFORM}_${CFG}.yml; takes a few minutes)" \
+  "cd AstroLumina-Ansible && ansible-playbook playbooks/full_rke2_config.yml -i inventory/_${PLATFORM}_${CFG}.yml"
+( cd "$ANSIBLE_REPO" && ansible-playbook playbooks/full_rke2_config.yml -i "inventory/_${PLATFORM}_${CFG}.yml" )
 
 # ============================================================ Phase 3 =======
 printf '\n=== Phase 3/4: ArgoCD ===\n'
@@ -186,7 +208,7 @@ cat "$ARGO_REPO/install/00-namespace.yaml" "$ARGO_REPO/install/01-argocd-cluster
 
 # -- 3.3 Helm CLI on the CP (idempotent)
 step 'Ensure the Helm CLI exists on the CP (skips when already installed)' \
-  ssh "$K8S_CP_CONN" -- "helm version >/dev/null 2>&1 || curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash"
+  ssh "$K8S_CP_CONN" -- "helm version >/dev/null 2>&1 || curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash"
 
 # -- 3.4 argo chart repo
 step 'Add/refresh the argo Helm chart repo on the CP' \
@@ -269,7 +291,7 @@ gate "Read DOPPLER_SERVICE_TOKEN (Doppler, config $CFG) + create secret doppler-
 DOPPLER_SERVICE_TOKEN="$(doppler secrets get DOPPLER_SERVICE_TOKEN --plain --project astrolumina --config "$CFG")"
 [ -n "$DOPPLER_SERVICE_TOKEN" ] || abort 'DOPPLER_SERVICE_TOKEN came back empty'
 # Pre-escape "$" so the remote shell cannot mangle the value (same rule the
-# monitoring secrets below follow; see MONITORING.md).
+# monitoring secrets below follow; see the Monitoring Wiki).
 ESC_TOKEN=${DOPPLER_SERVICE_TOKEN//$/\\$}
 ssh "$K8S_CP_CONN" -- 'kubectl create secret generic doppler-token-'"$CFG"' -n doppler-operator-system --from-literal=serviceToken='"$ESC_TOKEN"' --dry-run=client -o yaml | kubectl apply -f -'
 unset DOPPLER_SERVICE_TOKEN ESC_TOKEN
@@ -366,7 +388,7 @@ printf '%s\n' "$MON_VALUES" | ssh "$K8S_CP_CONN" -- "cat > ~/monitoring-values.y
 unset MON_VALUES
 
 step 'Ensure the Helm CLI exists on the CP (idempotent)' \
-  ssh "$K8S_CP_CONN" -- "helm version >/dev/null 2>&1 || curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash"
+  ssh "$K8S_CP_CONN" -- "helm version >/dev/null 2>&1 || curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash"
 
 step 'Add/refresh the prometheus-community chart repo on the CP' \
   ssh "$K8S_CP_CONN" -- "helm repo add prometheus-community https://prometheus-community.github.io/helm-charts 2>/dev/null || true; helm repo update"
@@ -476,8 +498,8 @@ cat "$MON_REPO/values-prometheus-adapter.yaml" | ssh "$K8S_CP_CONN" -- "cat > ~/
 # subchart: an overlay nested under the monitoring release is silently
 # ignored ("Upgrade complete", zero adapter manifests). Install the adapter
 # as its own release instead (values file is standalone-chart shaped).
-step 'Install/upgrade the standalone prometheus-adapter release (chart 5.3.0 => app v0.12.0)' \
-  ssh "$K8S_CP_CONN" -- "helm upgrade --install prometheus-adapter prometheus-community/prometheus-adapter -n monitoring -f ~/values-prometheus-adapter.yaml --version 5.3.0"
+step 'Install/upgrade the standalone prometheus-adapter release (chart 5.4.2 => app v0.12.0)' \
+  ssh "$K8S_CP_CONN" -- "helm upgrade --install prometheus-adapter prometheus-community/prometheus-adapter -n monitoring -f ~/values-prometheus-adapter.yaml --version 5.4.2"
 
 step 'Apply the Grafana dashboards on the CP (kubectl apply -k dashboards/)' \
   ssh "$K8S_CP_CONN" -- "cd ~/monitoring-kustomize && kubectl apply -k dashboards/"
@@ -490,10 +512,12 @@ ssh "$K8S_CP_CONN" -- "kubectl get --raw /apis/custom.metrics.k8s.io/v1beta1/nam
 step 'Verify ServiceMonitors + dashboards are loaded (ConfigMaps labelled grafana_dashboard=1)' \
   ssh "$K8S_CP_CONN" -- "kubectl get servicemonitor -n monitoring && kubectl get configmap -n monitoring -l grafana_dashboard=1"
 
+CP_IP="$(awk '/^[[:space:]]*control_planes:/{in_cp=1; next} in_cp && /ansible_host:/{print $2; exit}' "$INVENTORY")"
+CP_IP="${CP_IP:-<control-plane-ip>}"
 gate 'Check the laptop /etc/hosts entries for the UIs (read-only)' \
   "grep -nE '(argocd|grafana|prometheus)\\.k8s\\.astrolumina\\.ro' /etc/hosts"
 grep -nE '(argocd|grafana|prometheus)\.k8s\.astrolumina\.ro' /etc/hosts \
-  || printf '  (!) missing entries — add (with sudo):\n      192.168.200.211 argocd.k8s.astrolumina.ro prometheus.k8s.astrolumina.ro grafana.k8s.astrolumina.ro\n'
+  || printf '  (!) missing entries — add (with sudo):\n      %s argocd.k8s.astrolumina.ro prometheus.k8s.astrolumina.ro grafana.k8s.astrolumina.ro\n' "$CP_IP"
 
 # -- 4.7 production only: the Traefik dashboard basicAuth Secret ------------
 # The Helm chart only REFERENCES this Secret (templates/middlewares.yaml ->
@@ -524,7 +548,7 @@ fi # end Phase 4 guard (development skips the whole monitoring phase)
 
 # ============================================================ Outro =========
 printf '\n============================================================\n'
-printf ' bringup.sh finished — the cluster is ready for YOUR manual sync\n'
+printf ' from_zero_to_hero.sh finished — the cluster is ready for YOUR manual sync\n'
 printf '============================================================\n'
 if [ "$ENV" = development ]; then
   MON_UI='    (no Grafana/Prometheus on development — ArgoCD alone by design)'
@@ -536,7 +560,7 @@ else
   MON_NEXT='    4. Grafana -> folder "AstroLumina" (dashboards) + Prometheus -> Targets
        once the pods are scraped. HPAs scale on api_requests_per_minute
        (API, target 20/min/pod) and frontend_requests_per_minute (frontend).
-    5. production only: walk ARGOCD.md section 0 (prerequisites) before syncing.'
+    5. production only: walk the Kubernetes repo ArgoCD prerequisites (Wiki) before syncing.'
 fi
 
 cat <<EOF
