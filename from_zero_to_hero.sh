@@ -208,7 +208,7 @@ cat "$ARGO_REPO/install/00-namespace.yaml" "$ARGO_REPO/install/01-argocd-cluster
 
 # -- 3.3 Helm CLI on the CP (idempotent)
 step 'Ensure the Helm CLI exists on the CP (skips when already installed)' \
-  ssh "$K8S_CP_CONN" -- "helm version >/dev/null 2>&1 || curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash"
+  ssh "$K8S_CP_CONN" -- "helm version >/dev/null 2>&1 || curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash"
 
 # -- 3.4 argo chart repo
 step 'Add/refresh the argo Helm chart repo on the CP' \
@@ -388,7 +388,7 @@ printf '%s\n' "$MON_VALUES" | ssh "$K8S_CP_CONN" -- "cat > ~/monitoring-values.y
 unset MON_VALUES
 
 step 'Ensure the Helm CLI exists on the CP (idempotent)' \
-  ssh "$K8S_CP_CONN" -- "helm version >/dev/null 2>&1 || curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash"
+  ssh "$K8S_CP_CONN" -- "helm version >/dev/null 2>&1 || curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4 | bash"
 
 step 'Add/refresh the prometheus-community chart repo on the CP' \
   ssh "$K8S_CP_CONN" -- "helm repo add prometheus-community https://prometheus-community.github.io/helm-charts 2>/dev/null || true; helm repo update"
@@ -498,8 +498,8 @@ cat "$MON_REPO/values-prometheus-adapter.yaml" | ssh "$K8S_CP_CONN" -- "cat > ~/
 # subchart: an overlay nested under the monitoring release is silently
 # ignored ("Upgrade complete", zero adapter manifests). Install the adapter
 # as its own release instead (values file is standalone-chart shaped).
-step 'Install/upgrade the standalone prometheus-adapter release (chart 5.3.0 => app v0.12.0)' \
-  ssh "$K8S_CP_CONN" -- "helm upgrade --install prometheus-adapter prometheus-community/prometheus-adapter -n monitoring -f ~/values-prometheus-adapter.yaml --version 5.3.0"
+step 'Install/upgrade the standalone prometheus-adapter release (chart 5.4.2 => app v0.12.0)' \
+  ssh "$K8S_CP_CONN" -- "helm upgrade --install prometheus-adapter prometheus-community/prometheus-adapter -n monitoring -f ~/values-prometheus-adapter.yaml --version 5.4.2"
 
 step 'Apply the Grafana dashboards on the CP (kubectl apply -k dashboards/)' \
   ssh "$K8S_CP_CONN" -- "cd ~/monitoring-kustomize && kubectl apply -k dashboards/"
